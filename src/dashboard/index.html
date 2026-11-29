@@ -1231,6 +1231,9 @@ table { border-collapse: collapse; width: 100%; }
 <div class="nav-item" data-route="campagnes">
         <span class="nav-icon">📣</span> Campagnes
       </div>
+<div class="nav-item" data-route="advertenties">
+        <span class="nav-icon">📈</span> Advertenties
+      </div>
 <div class="nav-item" data-route="bellen">
         <span class="nav-icon">📞</span> Bellen
       </div>
@@ -1606,7 +1609,7 @@ const OFFICE_ROUTES = ['vandaag', 'dashboard', 'calendar', 'leads', 'inbox', 'ta
 // Per collega een eigen menu. Tarek doet sales en marketing voor IPVG: geen omzet,
 // wel posts en campagnes. De server schermt hetzelfde af (utils/toegang.ts).
 const ROUTES_PER_GEBRUIKER = {
-  'tarek@ipvoicegroup.nl': ['vandaag', 'dashboard', 'leads', 'sales', 'tasks', 'calendar', 'posts', 'campagnes', 'settings'],
+  'tarek@ipvoicegroup.nl': ['vandaag', 'dashboard', 'leads', 'sales', 'tasks', 'calendar', 'posts', 'campagnes', 'advertenties', 'settings'],
 };
 function eigenRoutes() {
   const email = (localStorage.getItem('sss_email') || '').toLowerCase();
@@ -1684,6 +1687,7 @@ async function handleRoute() {
   if (route === '/login') { navigate('#/dashboard'); return; }
   if (route === '/vandaag') { await renderMaestro(container); return; }
   if (route === '/campagnes') { await renderCampagnes(container); return; }
+  if (route === '/advertenties') { await renderAdvertenties(container); return; }
   if (route === '/bellen') { await renderBellen(container); return; }
   if (route === '/dashboard' || route === '/') { await renderDashboard(container); }
   else if (route === '/posts') { await renderPosts(container); }
@@ -2115,6 +2119,106 @@ async function keurCampagneGoed(id, knop) {
   } catch (e) {
     knop.disabled = false; knop.textContent = oud;
     toast('Goedkeuren mislukt: ' + (e.message || 'onbekende fout'), 'error');
+  }
+}
+
+// ========== PAGE: ADVERTENTIES ==========
+// Cijfers komen van het Google Ads-script (elke ochtend), leads uit Leads via utm_campaign.
+let advDagen = 30;
+async function renderAdvertenties(container) {
+  container.innerHTML = `
+    <div class="page-header">
+      <h1>📈 Advertenties</h1>
+      <p>Wat kost het en wat levert het op, per campagne per dag</p>
+    </div>
+    <div class="page-body">
+      <div style="display:flex;gap:8px;margin-bottom:16px">
+        ${[7, 30, 90].map(d => `<button class="btn ${d === advDagen ? 'btn-primary' : ''}" onclick="advDagen=${d};laadAdvertenties()">${d} dagen</button>`).join('')}
+      </div>
+      <div id="adv-body">${loadingHtml()}</div>
+    </div>`;
+  await laadAdvertenties();
+}
+
+async function laadAdvertenties() {
+  document.querySelectorAll('.page-body > div:first-child .btn').forEach(b => b.classList.toggle('btn-primary', b.textContent.startsWith(advDagen + ' ')));
+  const el = document.getElementById('adv-body');
+  if (!el) return;
+  const euro = (v) => '€ ' + Number(v || 0).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const datum = (d) => new Date(d).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+  try {
+    const d = await api(`/api/ads/${getBedrijfId()}?dagen=${advDagen}`);
+    if (!d.campagnes.length) {
+      el.innerHTML = emptyHtml('📈', 'Nog geen advertentiecijfers. Het Google Ads-script levert elke ochtend de cijfers van gisteren aan.');
+      return;
+    }
+    const t = d.totaal;
+    const tegel = (label, waarde, sub) => `<div class="card" style="padding:16px;flex:1;min-width:150px">
+      <div style="color:#888;font-size:12px;text-transform:uppercase">${label}</div>
+      <div style="font-size:26px;font-weight:600;margin-top:4px">${waarde}</div>
+      ${sub ? `<div style="color:#999;font-size:12px;margin-top:2px">${sub}</div>` : ''}</div>`;
+
+    // per dag over alle campagnes heen
+    const perDag = {};
+    for (let i = 0; i < advDagen; i++) {
+      const dt = new Date(Date.now() - (advDagen - 1 - i) * 86400000).toISOString().slice(0, 10);
+      perDag[dt] = { kosten: 0, leads: 0, klikken: 0 };
+    }
+    d.campagnes.forEach(c => c.per_dag.forEach(p => { if (perDag[p.datum]) { perDag[p.datum].kosten += p.kosten; perDag[p.datum].leads += p.leads; perDag[p.datum].klikken += p.klikken; } }));
+    const dagen = Object.entries(perDag);
+    const max = Math.max(1, ...dagen.map(([, v]) => v.kosten));
+    const w = 100 / dagen.length;
+    const grafiek = `<svg viewBox="0 0 100 40" preserveAspectRatio="none" style="width:100%;height:140px;display:block">
+      ${dagen.map(([dt, v], i) => {
+        const h = (v.kosten / max) * 34;
+        return `<rect x="${i * w + w * 0.15}" y="${38 - h}" width="${w * 0.7}" height="${Math.max(h, 0.3)}" fill="#00B0F0" opacity="${v.kosten ? 1 : 0.25}"><title>${datum(dt)}: ${euro(v.kosten)}, ${v.klikken} klikken, ${v.leads} leads</title></rect>`
+          + (v.leads ? `<circle cx="${i * w + w / 2}" cy="${Math.max(38 - h - 2.5, 2)}" r="1.3" fill="#3aa757"><title>${v.leads} lead(s)</title></circle>` : '');
+      }).join('')}
+    </svg>
+    <div style="display:flex;justify-content:space-between;color:#999;font-size:11px;margin-top:4px"><span>${datum(dagen[0][0])}</span><span>blauw = kosten per dag, groene stip = lead</span><span>${datum(dagen[dagen.length - 1][0])}</span></div>`;
+
+    const STATUS = { ENABLED: ['loopt', '#3aa757'], PAUSED: ['op pauze', '#e8a33d'], REMOVED: ['verwijderd', '#999'] };
+    el.innerHTML = `
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+        ${tegel('Kosten', euro(t.kosten), `${advDagen} dagen`)}
+        ${tegel('Klikken', t.klikken.toLocaleString('nl-NL'), t.vertoningen ? `${(t.klikken / t.vertoningen * 100).toFixed(1).replace('.', ',')}% van ${t.vertoningen.toLocaleString('nl-NL')} vertoningen` : '')}
+        ${tegel('Leads', t.leads, 'via formulier, met campagnelabel')}
+        ${tegel('Kosten per lead', t.leads ? euro(t.kosten / t.leads) : '—', '')}
+      </div>
+      <div class="card" style="padding:16px;margin-bottom:16px">${grafiek}</div>
+      <div class="card" style="padding:16px;margin-bottom:16px;overflow-x:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:14px">
+          <thead><tr style="color:#999;font-size:11px;text-transform:uppercase">
+            <th style="text-align:left;padding:0 10px 8px">Campagne</th>
+            <th style="text-align:right;padding:0 10px 8px">Kosten</th>
+            <th style="text-align:right;padding:0 10px 8px">Klikken</th>
+            <th style="text-align:right;padding:0 10px 8px">CTR</th>
+            <th style="text-align:right;padding:0 10px 8px">Gem. CPC</th>
+            <th style="text-align:right;padding:0 10px 8px">Leads</th>
+            <th style="text-align:right;padding:0 10px 8px">Per lead</th></tr></thead>
+          <tbody>${d.campagnes.map(c => {
+            const st = STATUS[c.status] || [c.status || '', '#888'];
+            return `<tr style="border-top:1px solid #f0f0f0">
+              <td style="padding:9px 10px">${escHtml(c.naam)} <span style="color:${st[1]};font-size:11px;margin-left:6px">${st[0]}</span></td>
+              <td style="padding:9px 10px;text-align:right">${euro(c.kosten)}</td>
+              <td style="padding:9px 10px;text-align:right">${c.klikken}</td>
+              <td style="padding:9px 10px;text-align:right">${String(c.ctr).replace('.', ',')}%</td>
+              <td style="padding:9px 10px;text-align:right">${c.klikken ? euro(c.cpc) : '—'}</td>
+              <td style="padding:9px 10px;text-align:right"><strong>${c.leads}</strong></td>
+              <td style="padding:9px 10px;text-align:right">${c.kosten_per_lead != null ? euro(c.kosten_per_lead) : '—'}</td></tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>
+      ${d.leads.length ? `<div class="card" style="padding:16px">
+        <h3 style="margin:0 0 10px;font-size:15px">Leads uit advertenties</h3>
+        ${d.leads.map(l => `<div style="display:flex;gap:12px;padding:7px 0;border-top:1px solid #f0f0f0;cursor:pointer;font-size:14px" onclick="window.location.hash='#/leads/${l.id}'">
+          <span style="color:#888;width:70px">${datum(l.datum)}</span>
+          <span style="flex:1">${escHtml(l.bedrijf_naam || l.naam || '')}</span>
+          <span style="color:#888">${escHtml(l.campagne || '')}${l.zoekwoord ? ' · ' + escHtml(l.zoekwoord) : ''}</span></div>`).join('')}
+      </div>` : ''}
+      <div style="color:#999;font-size:12px;margin-top:10px">Bron: Google Ads-script${d.laatst_bijgewerkt ? `, laatst bijgewerkt ${new Date(d.laatst_bijgewerkt).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}. Telefoontjes uit advertenties tellen hier nog niet mee.</div>`;
+  } catch (e) {
+    el.innerHTML = emptyHtml('📈', 'Kon de advertentiecijfers niet laden.');
   }
 }
 

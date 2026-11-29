@@ -121,6 +121,8 @@ const ZONDER_LOGIN: Array<{ methode: string; patroon: RegExp }> = [
   { methode: 'POST', patroon: /^\/leads$/ },
   { methode: 'POST', patroon: /^\/leads\/internet$/ },
   { methode: 'POST', patroon: /^\/website\/aanvraag$/ },
+  // Google Ads-script: eigen sleutel, gecontroleerd in de route zelf (ads/dagcijfers.ts)
+  { methode: 'POST', patroon: /^\/ads\/dagcijfers$/ },
   { methode: 'POST', patroon: /^\/intake\/[^/]+$/ },
   { methode: 'POST', patroon: /^\/personeel\/antwoord$/ },
   { methode: 'POST', patroon: /^\/auth\/login$/ },
@@ -521,6 +523,33 @@ app.post('/api/intake/:token', async (req, res) => {
   } catch (error) {
     logger.error('Intake verwerken:', error);
     res.status(500).json({ error: 'kon de gegevens niet opslaan' });
+  }
+});
+
+// Advertentiecijfers: het Google Ads-script levert elke ochtend aan, het dashboard leest
+app.post('/api/ads/dagcijfers', async (req, res, next) => {
+  const { alleenAdsScript } = await import('./ads/dagcijfers');
+  alleenAdsScript(req, res, next);
+}, async (req, res) => {
+  try {
+    const { ontvangDagcijfers } = await import('./ads/dagcijfers');
+    res.json(await ontvangDagcijfers(req.body));
+  } catch (error) {
+    logger.error('Ads-dagcijfers opslaan:', error);
+    res.status(500).json({ error: 'kon de cijfers niet opslaan' });
+  }
+});
+
+app.get('/api/ads/:bedrijfId', async (req, res) => {
+  const bedrijfId = parseInt(req.params.bedrijfId);
+  if (!bedrijfId || bedrijfId <= 0) return res.status(400).json({ error: 'Valid bedrijfId required' });
+  const dagen = Math.min(Math.max(parseInt(String(req.query.dagen || '30')) || 30, 1), 365);
+  try {
+    const { advertentieOverzicht } = await import('./ads/dagcijfers');
+    res.json(await advertentieOverzicht(bedrijfId, dagen));
+  } catch (error) {
+    logger.error('Advertenties-overzicht:', error);
+    res.status(500).json({ error: 'kon de advertentiecijfers niet laden' });
   }
 });
 
