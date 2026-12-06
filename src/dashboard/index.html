@@ -1237,6 +1237,9 @@ table { border-collapse: collapse; width: 100%; }
 <div class="nav-item" data-route="bellen">
         <span class="nav-icon">📞</span> Bellen
       </div>
+      <div class="nav-item" data-route="beltlijst">
+        <span class="nav-icon">☎️</span> Beltlijst
+      </div>
       <div class="nav-item" data-route="calendar">
         <span class="nav-icon">📅</span> Kalender
       </div>
@@ -1608,9 +1611,20 @@ function getRoute() {
 const OFFICE_ROUTES = ['vandaag', 'dashboard', 'calendar', 'leads', 'inbox', 'tasks', 'finance', 'sales', 'agenda', 'planning'];
 // Per collega een eigen menu. Tarek doet sales en marketing voor IPVG: geen omzet,
 // wel posts en campagnes. De server schermt hetzelfde af (utils/toegang.ts).
-const ROUTES_PER_GEBRUIKER = {
-  'tarek@ipvoicegroup.nl': ['vandaag', 'dashboard', 'leads', 'sales', 'tasks', 'calendar', 'posts', 'campagnes', 'advertenties', 'settings'],
+// Profielen voor wie maar een deel nodig heeft. Een freelance beller krijgt
+// alleen de beltlijst: zet 'naam@domein.nl': PROFIELEN.beller hieronder en
+// dezelfde e-mail met profiel 'beller' in RECHTEN (utils/toegang.ts).
+const PROFIELEN = {
+  beller: ['beltlijst'],
 };
+const ROUTES_PER_GEBRUIKER = {
+  'tarek@ipvoicegroup.nl': ['vandaag', 'dashboard', 'leads', 'beltlijst', 'sales', 'tasks', 'calendar', 'posts', 'campagnes', 'advertenties', 'settings'],
+};
+function startRoute() {
+  if (state.isAdmin) return '#/dashboard';
+  const eigen = eigenRoutes();
+  return '#/' + (eigen.includes('vandaag') ? 'vandaag' : eigen[0]);
+}
 function eigenRoutes() {
   const email = (localStorage.getItem('sss_email') || '').toLowerCase();
   return ROUTES_PER_GEBRUIKER[email] || OFFICE_ROUTES;
@@ -1673,7 +1687,7 @@ async function handleRoute() {
 
   let route = getRoute();
   // Office-rol mag niet naar admin-only pagina's; stuur terug naar Vandaag.
-  if (!magRoute(route)) { navigate('#/vandaag'); return; }
+  if (!magRoute(route)) { navigate(startRoute()); return; }
   state.currentRoute = route;
 
   // Update nav active state
@@ -1689,6 +1703,7 @@ async function handleRoute() {
   if (route === '/campagnes') { await renderCampagnes(container); return; }
   if (route === '/advertenties') { await renderAdvertenties(container); return; }
   if (route === '/bellen') { await renderBellen(container); return; }
+  if (route === '/beltlijst') { await renderBeltlijst(container); return; }
   if (route === '/dashboard' || route === '/') { await renderDashboard(container); }
   else if (route === '/posts') { await renderPosts(container); }
   else if (route.match(/^\/posts\/(\d+)$/)) { await renderPostDetail(container, route.match(/^\/posts\/(\d+)$/)[1]); }
@@ -2038,6 +2053,326 @@ async function vulBelwachtrij(knop) {
     loadBellen();
   } catch (e) { knop.disabled = false; knop.textContent = 'Leads toevoegen'; toast('Mislukt', 'error'); }
 }
+
+// ========== PAGE: BELTLIJST ==========
+// Koude prospects voor Mitel CX / MiCC (IPVG). Eigen collectie Prospects,
+// los van Leads, zodat de leadcijfers per campagne kloppen. Pas bij interesse
+// wordt het een lead voor Tarek. Server: leads/beltlijst.ts.
+const BL_STATUS = {
+  nieuw:          { label: 'Nieuw',          kleur: '#6C63FF' },
+  nummer_gezocht: { label: 'Nummer gezocht', kleur: '#2196F3' },
+  gebeld:         { label: 'Gebeld',         kleur: '#607D8B' },
+  geen_gehoor:    { label: 'Geen gehoor',    kleur: '#9E9E9E' },
+  terugbellen:    { label: 'Terugbellen',    kleur: '#e8a33d' },
+  interesse:      { label: 'Interesse',      kleur: '#00C853' },
+  geen_interesse: { label: 'Geen interesse', kleur: '#b0b0b0' },
+  lead:           { label: 'Lead',           kleur: '#e8532b' },
+  niet_benaderen: { label: 'Niet benaderen', kleur: '#c0392b' },
+};
+const BL_LIJST = { 'micc-2015': 'MiCC 2015', 'apply-beheer': 'Oud beheer Apply' };
+window._bl = window._bl || { filters: { status: 'open', prio: '', lijst: '', zoek: '' }, rows: [], sel: null };
+
+async function renderBeltlijst(container) {
+  const f = window._bl.filters;
+  const opt = (waarde, tekst, huidig) => `<option value="${waarde}" ${waarde === huidig ? 'selected' : ''}>${tekst}</option>`;
+  container.innerHTML = `
+    <style>
+      .bl-grid { display:grid; grid-template-columns:minmax(0,1fr) 460px; gap:18px; align-items:start; }
+      .bl-detail { position:sticky; top:16px; max-height:calc(100vh - 32px); overflow-y:auto; }
+      .bl-rij { display:flex; gap:12px; align-items:flex-start; padding:12px 14px; border-top:1px solid #f0f0f0; cursor:pointer; }
+      .bl-rij:hover { background:#f9fafb; }
+      .bl-rij.actief { background:#f1f0ff; }
+      .bl-prio { min-width:30px; text-align:center; font-weight:700; font-size:12px; border-radius:6px; padding:3px 0; background:#f0f0f0; color:#555; }
+      .bl-chip { font-size:12px; padding:5px 11px; border-radius:14px; border:1px solid #e5e7eb; background:#fff; cursor:pointer; white-space:nowrap; }
+      .bl-chip.aan { border-color:#6C63FF; background:#f1f0ff; color:#4b44c9; font-weight:600; }
+      .bl-veld label { display:block; font-size:12px; color:#6b7280; margin:10px 0 3px; }
+      .bl-veld input, .bl-veld textarea, .bl-veld select { width:100%; box-sizing:border-box; padding:7px 9px; border:1px solid #ddd; border-radius:6px; font-size:13px; font-family:inherit; }
+      .bl-feit { font-size:13px; line-height:1.5; margin:3px 0; color:#374151; }
+      .bl-feit b { color:#6b7280; font-weight:500; }
+      .bl-script { background:#f8f8fc; border-radius:8px; padding:12px 14px; font-size:13px; line-height:1.55; color:#333; }
+      .bl-script p { margin:0 0 8px; }
+      @media (max-width: 1050px) { .bl-grid { grid-template-columns:1fr; } .bl-detail { position:static; max-height:none; } }
+    </style>
+    <div class="page-header">
+      <h1>☎️ Beltlijst</h1>
+      <p>Oude MiCC en Mitel-klanten bellen voor een afspraak met Tarek over Mitel CX</p>
+    </div>
+    <div class="page-body">
+      <div class="card" style="padding:14px 16px;margin-bottom:14px">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <input id="bl-zoek" type="search" placeholder="Zoek op bedrijf, plaats, contact of signaal" value="${escHtml(f.zoek)}" style="flex:1;min-width:200px;padding:8px 10px;border:1px solid #ddd;border-radius:6px;font-size:13px">
+          <select id="bl-prio" style="padding:8px;border:1px solid #ddd;border-radius:6px;font-size:13px">
+            ${opt('', 'Alle prio', f.prio)}${opt('A+', 'Prio A+', f.prio)}${opt('A', 'Prio A', f.prio)}${opt('B', 'Prio B', f.prio)}${opt('C', 'Prio C', f.prio)}${opt('geen', 'Zonder prio', f.prio)}
+          </select>
+          <select id="bl-lijst" style="padding:8px;border:1px solid #ddd;border-radius:6px;font-size:13px">
+            ${opt('', 'Beide lijsten', f.lijst)}${Object.entries(BL_LIJST).map(([k, v]) => opt(k, v, f.lijst)).join('')}
+          </select>
+        </div>
+        <div id="bl-tellers" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px"></div>
+      </div>
+      <div class="bl-grid">
+        <div class="card" style="padding:0;overflow:hidden"><div id="bl-lijst-body">${loadingHtml()}</div></div>
+        <div class="card bl-detail" id="bl-detail" style="padding:18px">${emptyHtml('☎️', 'Kies een bedrijf uit de lijst')}</div>
+      </div>
+    </div>`;
+
+  let wacht;
+  document.getElementById('bl-zoek').addEventListener('input', (e) => {
+    clearTimeout(wacht);
+    wacht = setTimeout(() => { window._bl.filters.zoek = e.target.value; laadBeltlijst(); }, 300);
+  });
+  document.getElementById('bl-prio').addEventListener('change', (e) => { window._bl.filters.prio = e.target.value; laadBeltlijst(); });
+  document.getElementById('bl-lijst').addEventListener('change', (e) => { window._bl.filters.lijst = e.target.value; laadBeltlijst(); });
+  await laadBeltlijst();
+}
+
+async function laadBeltlijst() {
+  const body = document.getElementById('bl-lijst-body');
+  if (!body) return;
+  const f = window._bl.filters;
+  const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
+  try {
+    const d = await api('/api/beltlijst' + (qs ? '?' + qs : ''));
+    if (!d) return;
+    window._bl.rows = d.data || [];
+    const t = d.tellers || {};
+    const open = (t.nieuw || 0) + (t.nummer_gezocht || 0) + (t.gebeld || 0) + (t.geen_gehoor || 0) + (t.terugbellen || 0) + (t.interesse || 0);
+    const chip = (waarde, tekst, n) => `<button class="bl-chip ${f.status === waarde ? 'aan' : ''}" onclick="blFilterStatus('${waarde}')">${tekst} <span style="color:#888">${n}</span></button>`;
+    document.getElementById('bl-tellers').innerHTML =
+      chip('open', 'Nog te doen', open) + chip('', 'Alles', d.totaal || 0)
+      + Object.entries(BL_STATUS).map(([k, s]) => chip(k, s.label, t[k] || 0)).join('');
+
+    const rows = window._bl.rows;
+    if (!rows.length) { body.innerHTML = emptyHtml('🔍', 'Niets gevonden met deze filters'); return; }
+    const nu = Date.now();
+    body.innerHTML = `<div style="padding:10px 14px;font-size:12px;color:#888">${rows.length} bedrijven, terugbelafspraken die aan de beurt zijn bovenaan, dan prio A+ tot C</div>`
+      + rows.map((p) => {
+        const s = BL_STATUS[p.status] || { label: p.status, kleur: '#888' };
+        const teLaat = p.status === 'terugbellen' && p.terugbellen_op && new Date(p.terugbellen_op).getTime() <= nu;
+        const prioKleur = p.prio === 'A+' || p.prio === 'A' ? 'background:#ffe9e2;color:#c2410c' : p.prio === 'B' ? 'background:#fff4dc;color:#a16207' : '';
+        return `<div class="bl-rij ${window._bl.sel === p.id ? 'actief' : ''}" id="bl-rij-${p.id}" onclick="blKies(${p.id})">
+          <div class="bl-prio" style="${prioKleur}">${escHtml(p.prio || '·')}</div>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">
+              <strong style="font-size:14px">${escHtml(p.bedrijfsnaam)}</strong>
+              <span style="font-size:12px;color:#888">${escHtml(p.plaats || '')}</span>
+            </div>
+            <div style="font-size:12px;color:#666;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+              ${escHtml([p.sector, p.gebruikers_2015 ? p.gebruikers_2015 + ' gebruikers' : '', p.leverancier_2015].filter(Boolean).join(' · '))}
+            </div>
+            ${p.signalen ? `<div style="font-size:12px;color:#8a5a00;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">⚡ ${escHtml(p.signalen)}</div>` : ''}
+          </div>
+          <div style="text-align:right;flex-shrink:0">
+            <span style="font-size:11px;padding:3px 9px;border-radius:10px;background:${s.kleur}1f;color:${s.kleur};font-weight:600">${s.label}</span>
+            ${p.telefoon ? `<div style="font-size:12px;margin-top:5px">📞 ${escHtml(p.telefoon)}</div>` : ''}
+            ${p.status === 'terugbellen' && p.terugbellen_op ? `<div style="font-size:11px;margin-top:4px;color:${teLaat ? '#c0392b' : '#888'}">${teLaat ? 'Nu bellen' : formatDateTime(p.terugbellen_op)}</div>` : ''}
+            ${p.pogingen ? `<div style="font-size:11px;color:#aaa;margin-top:3px">${p.pogingen}x gebeld</div>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+    if (window._bl.sel && rows.some((p) => p.id === window._bl.sel)) toonProspect(window._bl.sel);
+  } catch (e) {
+    body.innerHTML = emptyHtml('⚠️', 'Kon de beltlijst niet laden: ' + escHtml(e.message));
+  }
+}
+
+window.blFilterStatus = function (status) { window._bl.filters.status = status; laadBeltlijst(); };
+window.blKies = function (id) {
+  window._bl.sel = id;
+  document.querySelectorAll('.bl-rij').forEach((el) => el.classList.toggle('actief', el.id === 'bl-rij-' + id));
+  toonProspect(id);
+  if (window.innerWidth <= 1050) document.getElementById('bl-detail').scrollIntoView({ behavior: 'smooth' });
+};
+
+function blBelscript(p) {
+  const naam = escHtml(p.bedrijfsnaam);
+  return `<div class="bl-script">
+    <p><b>Opening.</b> Goedemorgen, u spreekt met [je naam] van IP Voice Group, Mitel Gold Partner. Ik bel omdat ${naam} een Mitel-omgeving had${p.micc_2015 || p.lijst === 'micc-2015' ? ' met Mitel MiContact Center' : ''}. Heeft u twee minuten?</p>
+    <p><b>Vraag.</b> Draait er bij jullie nog Mitel MiContact Center, of is het klantcontact inmiddels anders geregeld?</p>
+    <p><b>Aanbod.</b> We doen een gratis Mitel APK: we kijken naar versie, beveiliging en hoe lang alles nog ondersteund wordt. En we laten graag Mitel CX zien, het contactcenter in de cloud met AI die gesprekken samenvat, slim doorverbindt en medewerkers helpt.</p>
+    <p><b>Wie beslist.</b> Wie gaat er bij jullie over telefonie en het klantcontactcenter? Mag ik die persoon even spreken, of hoe bereik ik hem of haar het best?</p>
+    <p><b>Doel.</b> Een afspraak van een half uur met Tarek, online of op locatie. Gelukt? Klik op <i>Zet om naar lead</i>.</p>
+    <p style="margin:0;color:#666"><b>Contract loopt nog?</b> Juist dan is de APK handig: u weet waar u staat als het afloopt. <b>Stuur maar informatie?</b> Doe ik graag. Zullen we meteen twintig minuten inplannen om het door te lopen?</p>
+  </div>`;
+}
+
+function toonProspect(id) {
+  const p = window._bl.rows.find((r) => r.id === id);
+  const el = document.getElementById('bl-detail');
+  if (!p || !el) return;
+  const s = BL_STATUS[p.status] || { label: p.status, kleur: '#888' };
+  const feit = (label, waarde) => waarde ? `<div class="bl-feit"><b>${label}:</b> ${escHtml(String(waarde))}</div>` : '';
+  const zoekNummer = 'https://www.google.com/search?q=' + encodeURIComponent(`${p.organisatie_nu || p.bedrijfsnaam} ${p.plaats || ''} telefoonnummer`);
+  const lokaal = (d) => { if (!d) return ''; const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
+  const dicht = p.niet_benaderen || p.status === 'lead';
+
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+      <div>
+        <h3 style="margin:0;font-size:17px">${escHtml(p.bedrijfsnaam)}</h3>
+        <div style="font-size:12px;color:#888;margin-top:3px">${escHtml([BL_LIJST[p.lijst] || p.lijst, p.prio ? 'prio ' + p.prio : '', p.plaats].filter(Boolean).join(' · '))}</div>
+      </div>
+      <span style="font-size:11px;padding:3px 9px;border-radius:10px;background:${s.kleur}1f;color:${s.kleur};font-weight:600;white-space:nowrap">${s.label}</span>
+    </div>
+
+    ${p.niet_benaderen ? `<div style="margin-top:12px;padding:10px 12px;border-radius:8px;background:#fdf4f3;color:#a93226;font-size:13px"><b>Niet benaderen.</b> ${escHtml(p.uitkomst || 'Staat in de bronlijst op DO NOT CONTACT.')}</div>` : ''}
+    ${p.lead_id ? `<div style="margin-top:12px;padding:10px 12px;border-radius:8px;background:#f4fbf6;font-size:13px">Is lead geworden. <a href="#/leads/${p.lead_id}" style="color:#6C63FF">Open lead #${p.lead_id}</a></div>` : ''}
+
+    <div style="margin-top:14px">
+      ${feit('Organisatie nu', p.organisatie_nu)}
+      ${feit('Contact', p.contact_1)}
+      ${feit('Contact 2', p.contact_2)}
+      ${feit('Signalen', p.signalen)}
+      ${feit('Zekerheid', p.zekerheid)}
+      ${feit('Sector', p.sector)}
+      ${feit('In 2015', [p.leverancier_2015, p.gebruikers_2015 ? p.gebruikers_2015 + ' gebruikers' : ''].filter(Boolean).join(', '))}
+      ${feit('Systeem 2015', p.systeem_2015)}
+      ${feit('Bron', p.bron)}
+      ${feit('Opmerking', p.opmerking)}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+        ${p.ooit_ontevreden ? '<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:#fff4dc;color:#a16207">Ooit ontevreden</span>' : ''}
+        ${p.interesse_cloud ? '<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:#e6f4ff;color:#1565c0">Interesse in cloud (2014/15)</span>' : ''}
+        ${p.geen_klant_meer ? '<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:#f0f0f0;color:#555">Geen klant meer in 2014/15</span>' : ''}
+      </div>
+    </div>
+
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:16px">
+      ${p.telefoon
+        ? `<a href="tel:${escHtml(p.telefoon.replace(/[^\d+]/g, ''))}" class="btn btn-success" style="text-decoration:none">📞 Bel ${escHtml(p.telefoon)}</a>`
+        : `<span style="font-size:13px;color:#888">Nog geen nummer.</span>`}
+      <a href="${zoekNummer}" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="text-decoration:none">🔎 Zoek nummer</a>
+    </div>
+
+    ${dicht ? '' : `
+    <h4 style="margin:18px 0 8px;font-size:14px">Belscript</h4>
+    ${blBelscript(p)}
+
+    <h4 style="margin:18px 0 8px;font-size:14px">Hoe ging het?</h4>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-outline btn-sm" onclick="blSnel(${p.id},'geen_gehoor',this)">Geen gehoor</button>
+      <button class="btn btn-outline btn-sm" onclick="blSnel(${p.id},'gebeld',this)">Gesproken</button>
+      <button class="btn btn-outline btn-sm" onclick="blSnel(${p.id},'terugbellen',this)">Terugbellen</button>
+      <button class="btn btn-outline btn-sm" onclick="blSnel(${p.id},'geen_interesse',this)">Geen interesse</button>
+      <button class="btn btn-outline btn-sm" style="border-color:#00C853;color:#00994a" onclick="blSnel(${p.id},'interesse',this)">Interesse</button>
+    </div>`}
+
+    <div class="bl-veld" style="margin-top:6px">
+      <label>Telefoonnummer</label>
+      <input id="bl-telefoon" value="${escHtml(p.telefoon || '')}" placeholder="Bijvoorbeeld 030 123 45 67">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div><label>Heeft nog MiCC?</label><input id="bl-micc" value="${escHtml(p.heeft_nog_micc || '')}" placeholder="Ja, nee of onbekend"></div>
+        <div><label>Wie beslist nu?</label><input id="bl-beslisser" value="${escHtml(p.beslisser || '')}" placeholder="Naam en functie"></div>
+      </div>
+      <label>Terugbellen op</label>
+      <input id="bl-terug" type="datetime-local" value="${lokaal(p.terugbellen_op)}">
+      <label>Uitkomst</label>
+      <textarea id="bl-uitkomst" rows="2">${escHtml(p.uitkomst || '')}</textarea>
+      <label>Vervolg</label>
+      <textarea id="bl-vervolg" rows="2">${escHtml(p.vervolg || '')}</textarea>
+      <label>Notities</label>
+      <textarea id="bl-notities" rows="3">${escHtml(p.notities || '')}</textarea>
+      <label>Status</label>
+      <select id="bl-status" ${dicht ? 'disabled' : ''}>
+        ${Object.entries(BL_STATUS).filter(([k]) => k !== 'lead' || p.status === 'lead').filter(([k]) => k !== 'niet_benaderen' || p.niet_benaderen).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+      </select>
+    </div>
+    <div style="font-size:12px;color:#999;margin-top:8px">${p.pogingen ? `${p.pogingen}x gebeld, laatst ${formatDateTime(p.gebeld_op)}` : 'Nog niet gebeld'}${p.bijgewerkt_door ? ` · bijgewerkt door ${escHtml(p.bijgewerkt_door)}` : ''}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+      <button class="btn btn-primary" onclick="blBewaar(${p.id},this)">Opslaan</button>
+      ${dicht ? '' : `<button class="btn btn-success" onclick="blNaarLead(${p.id})">🎯 Zet om naar lead</button>`}
+    </div>`;
+}
+
+function blFormulier(p) {
+  const v = (id) => (document.getElementById(id) || {}).value;
+  const terug = v('bl-terug');
+  const data = {
+    telefoon: v('bl-telefoon').trim(), heeft_nog_micc: v('bl-micc').trim(), beslisser: v('bl-beslisser').trim(),
+    uitkomst: v('bl-uitkomst').trim(), vervolg: v('bl-vervolg').trim(), notities: v('bl-notities').trim(),
+    terugbellen_op: terug ? new Date(terug).toISOString() : '',
+  };
+  const st = document.getElementById('bl-status');
+  if (st && !st.disabled && st.value !== p.status) data.status = st.value;
+  // Nummer gevonden voor een nieuw bedrijf: dat is ook voortgang
+  if (!data.status && p.status === 'nieuw' && data.telefoon && !p.telefoon) data.status = 'nummer_gezocht';
+  return data;
+}
+
+async function blStuur(id, data, knop) {
+  if (knop) knop.disabled = true;
+  try {
+    const r = await api('/api/beltlijst/' + id, { method: 'PATCH', body: JSON.stringify(data) });
+    if (!r) return;
+    const i = window._bl.rows.findIndex((x) => x.id === id);
+    if (i >= 0) window._bl.rows[i] = { ...window._bl.rows[i], ...r.data };
+    toast('Opgeslagen', 'success');
+    await laadBeltlijst();
+    if (!window._bl.rows.some((x) => x.id === id)) {
+      const el = document.getElementById('bl-detail');
+      if (el) el.innerHTML = emptyHtml('✓', 'Bijgewerkt. Deze valt nu buiten het filter; kies het volgende bedrijf.');
+    }
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally { if (knop) knop.disabled = false; }
+}
+
+window.blBewaar = function (id, knop) {
+  const p = window._bl.rows.find((r) => r.id === id);
+  if (p) blStuur(id, blFormulier(p), knop);
+};
+
+window.blSnel = function (id, status, knop) {
+  const p = window._bl.rows.find((r) => r.id === id);
+  if (!p) return;
+  const data = { ...blFormulier(p), status };
+  if (status === 'terugbellen' && !data.terugbellen_op) {
+    const veld = document.getElementById('bl-terug');
+    toast('Vul eerst in wanneer je terugbelt', 'info');
+    if (veld) { veld.focus(); if (veld.showPicker) try { veld.showPicker(); } catch (e) {} }
+    return;
+  }
+  blStuur(id, data, knop);
+};
+
+window.blNaarLead = function (id) {
+  const p = window._bl.rows.find((r) => r.id === id);
+  if (!p) return;
+  const tel = (document.getElementById('bl-telefoon') || {}).value || p.telefoon || '';
+  const naam = (document.getElementById('bl-beslisser') || {}).value || p.beslisser || '';
+  showModal(`
+    <h3>${escHtml(p.bedrijfsnaam)} wordt een lead</h3>
+    <p style="color:#6b7280;font-size:13px;margin:6px 0 4px">De lead komt bij Tarek in Leads, met een taak om op te volgen. Er gaat geen mail naar de klant.</p>
+    <div class="bl-veld">
+      <label>Contactpersoon</label><input id="bl-l-naam" value="${escHtml(naam)}" placeholder="Naam en functie">
+      <label>Telefoon</label><input id="bl-l-tel" value="${escHtml(tel)}">
+      <label>Mailadres</label><input id="bl-l-mail" type="email" placeholder="Als je het hebt">
+      <label>Afspraak of notitie voor Tarek</label><textarea id="bl-l-notitie" rows="3" placeholder="Bijvoorbeeld: afspraak di 14:00 online, wil Mitel CX zien"></textarea>
+    </div>
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="btn btn-outline" onclick="window._hideModal()">Annuleren</button>
+      <button class="btn btn-success" id="bl-l-ok">Zet om naar lead</button>
+    </div>`);
+  document.getElementById('bl-l-ok').addEventListener('click', async (e) => {
+    const knop = e.currentTarget; knop.disabled = true;
+    try {
+      // Eerst wat er in het paneel staat bewaren, dan omzetten
+      const data = blFormulier(p); delete data.status;
+      await api('/api/beltlijst/' + id, { method: 'PATCH', body: JSON.stringify(data) });
+      const r = await api(`/api/beltlijst/${id}/lead`, { method: 'POST', body: JSON.stringify({
+        naam: document.getElementById('bl-l-naam').value.trim(),
+        telefoon: document.getElementById('bl-l-tel').value.trim(),
+        email: document.getElementById('bl-l-mail').value.trim(),
+        notities: document.getElementById('bl-l-notitie').value.trim(),
+      }) });
+      if (!r) return;
+      hideModal();
+      toast(`Lead #${r.lead_id} aangemaakt voor Tarek`, 'success');
+      await laadBeltlijst();
+    } catch (err) {
+      toast(err.message, 'error'); knop.disabled = false;
+    }
+  });
+};
 
 // ========== PAGE: CAMPAGNES ==========
 // Campagnes staan in Directus, maar daar werken Luke en Levi niet. Hier zien ze
@@ -5779,7 +6114,7 @@ function init() {
       // Apply bedrijf access restrictions
       applyBedrijfSwitcher();
 
-      window.location.hash = isAdmin ? '#/dashboard' : '#/vandaag';
+      window.location.hash = startRoute();
       handleRoute();
     } catch (err) {
       document.getElementById('login-error').textContent = err.message || 'Login mislukt';

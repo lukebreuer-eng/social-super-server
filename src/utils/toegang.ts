@@ -103,7 +103,16 @@ export function remOpInloggen(req: Request, res: Response, next: NextFunction): 
  *
  * Een beheerder (rol met admin in de naam, of de API-sleutel) mag alles.
  */
-const RECHTEN: Record<string, { bedrijven: number[]; omzet: boolean }> = {
+/**
+ * Profiel 'beller': iemand die alleen de beltlijst mag zien en bijwerken,
+ * bijvoorbeeld een freelance beller. Zo iemand komt er zo bij:
+ *   'naam@domein.nl': { bedrijven: [5], omzet: false, profiel: 'beller' },
+ * en in het dashboard (ROUTES_PER_GEBRUIKER) met PROFIELEN.beller.
+ * De server laat zo iemand niets anders doen dan /api/beltlijst en inloggen.
+ */
+export type Profiel = 'beller';
+
+const RECHTEN: Record<string, { bedrijven: number[]; omzet: boolean; profiel?: Profiel }> = {
   'tarek@ipvoicegroup.nl': { bedrijven: [5], omzet: false },
   'cisca@ipvoicegroup.nl': { bedrijven: [7], omzet: true },
   'levi@ijsuitdepolder.nl': { bedrijven: [7], omzet: true },
@@ -111,7 +120,7 @@ const RECHTEN: Record<string, { bedrijven: number[]; omzet: boolean }> = {
   'jools@ipvoicegroup.nl': { bedrijven: [6], omzet: false },
 };
 
-export interface Gebruiker { beheerder: boolean; email: string; bedrijven: number[]; omzet: boolean }
+export interface Gebruiker { beheerder: boolean; email: string; bedrijven: number[]; omzet: boolean; profiel?: Profiel }
 
 const wie = new Map<string, { g: Gebruiker; tot: number }>();
 
@@ -131,7 +140,7 @@ export async function wieIsHet(req: Request): Promise<Gebruiker | null> {
     const email = String(d.email || '').toLowerCase();
     const beheerder = String(d.role?.name || '').toLowerCase().includes('admin');
     const recht = RECHTEN[email] || { bedrijven: [], omzet: false };
-    const g: Gebruiker = { beheerder, email, bedrijven: recht.bedrijven, omzet: recht.omzet };
+    const g: Gebruiker = { beheerder, email, bedrijven: recht.bedrijven, omzet: recht.omzet, profiel: beheerder ? undefined : recht.profiel };
     wie.set(token, { g, tot: Date.now() + GELDIG_MS });
     if (wie.size > 200) for (const [k, v] of wie) if (v.tot < Date.now()) wie.delete(k);
     return g;
@@ -169,5 +178,37 @@ export function omzetToegang(req: Request, res: Response, next: NextFunction): v
     }
     logger.warn(`Geen recht op omzet: ${req.method} ${req.originalUrl} (${g.email})`);
     res.status(403).json({ error: 'Geen toegang tot deze gegevens' });
+  });
+}
+
+/**
+ * Beltlijst (IPVG-prospects): beheerders, IPVG-collega's en bellers.
+ */
+export function beltlijstToegang(req: Request, res: Response, next: NextFunction): void {
+  void wieIsHet(req).then((g) => {
+    if (!g) { res.status(401).json({ error: 'Log in' }); return; }
+    if (g.beheerder || g.bedrijven.includes(5)) return next();
+    logger.warn(`Geen recht op beltlijst: ${req.method} ${req.originalUrl} (${g.email})`);
+    res.status(403).json({ error: 'Geen toegang tot de beltlijst' });
+  });
+}
+
+/**
+ * Een beller is wel ingelogd, maar hoort verder nergens bij te kunnen: geen
+ * leads, taken, mailbox of omzet. Alles buiten de beltlijst gaat dicht.
+ */
+const VOOR_BELLER = /^\/(beltlijst(\/|$)|auth\/)/;
+export function bellerAfscherming(req: Request, res: Response, next: NextFunction): void {
+  if (VOOR_BELLER.test(req.path)) return next();
+  const kop = req.headers.authorization || '';
+  const token = kop.startsWith('Bearer ') ? kop.slice(7).trim() : '';
+  if (!token || (env.API_KEY && token === env.API_KEY)) return next();
+  void wieIsHet(req).then((g) => {
+    if (g?.profiel === 'beller') {
+      logger.warn(`Beller buiten de beltlijst geweigerd: ${req.method} ${req.originalUrl} (${g.email})`);
+      res.status(403).json({ error: 'Je hebt alleen toegang tot de beltlijst' });
+      return;
+    }
+    next();
   });
 }

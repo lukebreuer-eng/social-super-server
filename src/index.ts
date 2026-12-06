@@ -7,7 +7,7 @@ import { redis } from './config/redis';
 import { logger } from './utils/logger';
 import { startCronJobs, stopCronJobs } from './scheduler/cron-jobs';
 import { startBelbotStasis, stopBelbotStasis } from './leads/belbot-stasis';
-import { alleenIngelogd, remOpInloggen, alleenBeheerder, omzetToegang } from './utils/toegang';
+import { alleenIngelogd, remOpInloggen, alleenBeheerder, omzetToegang, beltlijstToegang, bellerAfscherming, wieIsHet } from './utils/toegang';
 import { shutdownWorkers } from './scheduler/workers';
 import { handleOAuthCallback } from './oauth/token-manager';
 import { captureLead } from './leads/lead-scorer';
@@ -141,6 +141,8 @@ app.use('/api', (req, res, next) => {
 // Gebruikers beheren en omzet: niet voor iedereen die is ingelogd. Zie utils/toegang.
 app.use('/api/users', alleenBeheerder);
 app.use('/api/finance', omzetToegang);
+app.use('/api', bellerAfscherming);
+app.use('/api/beltlijst', beltlijstToegang);
 
 // Queue status
 app.get('/api/queues', async (_req, res) => {
@@ -764,6 +766,42 @@ app.post('/api/bellen/vul-uit-leads/:bedrijfId', alleenIngelogd, async (req, res
     logger.error('Wachtrij vullen:', error);
     res.status(500).json({ error: (error as Error).message });
   }
+});
+
+// Beltlijst: koude prospects (Mitel CX / MiCC), los van Leads. Zie leads/beltlijst.ts
+function beltlijstFout(res: express.Response, error: unknown, wat: string) {
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'number' && code >= 400 && code < 500) return res.status(code).json({ error: (error as Error).message });
+  logger.error(`Beltlijst ${wat}:`, error);
+  return res.status(500).json({ error: 'Er ging iets mis met de beltlijst' });
+}
+
+app.get('/api/beltlijst', async (req, res) => {
+  try {
+    const { lijst } = await import('./leads/beltlijst');
+    const q = (k: string) => (typeof req.query[k] === 'string' ? String(req.query[k]) : undefined);
+    res.json(await lijst({ prio: q('prio'), status: q('status'), lijst: q('lijst'), zoek: q('zoek') }));
+  } catch (error) { beltlijstFout(res, error, 'lijst'); }
+});
+
+app.patch('/api/beltlijst/:id', async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (!id || id <= 0) return res.status(400).json({ error: 'Ongeldig id' });
+  try {
+    const { wijzig } = await import('./leads/beltlijst');
+    const g = await wieIsHet(req);
+    res.json({ data: await wijzig(id, req.body || {}, g?.email || 'onbekend') });
+  } catch (error) { beltlijstFout(res, error, 'wijzigen'); }
+});
+
+app.post('/api/beltlijst/:id/lead', async (req, res) => {
+  const id = parseInt(req.params.id);
+  if (!id || id <= 0) return res.status(400).json({ error: 'Ongeldig id' });
+  try {
+    const { zetOmNaarLead } = await import('./leads/beltlijst');
+    const g = await wieIsHet(req);
+    res.json(await zetOmNaarLead(id, req.body || {}, g?.email || 'onbekend'));
+  } catch (error) { beltlijstFout(res, error, 'omzetten'); }
 });
 
 // Personeelsbot: wie bellen we voor welke klus, en wat zeggen we dan

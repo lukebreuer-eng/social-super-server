@@ -113,6 +113,8 @@ export async function vulWachtrijUitLeads(bedrijfId: number): Promise<{ toegevoe
   let toegevoegd = 0;
   for (const l of leads) {
     if (!l.telefoon) continue;
+    // Leads uit de beltlijst heeft een collega al zelf aan de lijn gehad
+    if (l.bron === 'beltlijst') continue;
     const naam = String(l.naam || '').startsWith('Onbekend') ? null : String(l.naam || '');
     const script = `Hoi${naam ? ` ${naam.split(' ')[0]}` : ''}, met IJs uit de Polder. `
       + `Je hebt contact met ons opgenomen over ijscatering. `
