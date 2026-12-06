@@ -2184,6 +2184,7 @@ window.blKies = function (id) {
   if (window.innerWidth <= 1050) document.getElementById('bl-detail').scrollIntoView({ behavior: 'smooth' });
 };
 
+const BL_LINK = 'https://ipvoicegroup.com/micc-naar-mitel-cx/?utm_source=beltlijst&utm_medium=telefoon&utm_campaign=micc-cx';
 function blBelscript(p) {
   const naam = escHtml(p.bedrijfsnaam);
   return `<div class="bl-script">
@@ -2192,7 +2193,10 @@ function blBelscript(p) {
     <p><b>Aanbod.</b> We doen een gratis Mitel APK: we kijken naar versie, beveiliging en hoe lang alles nog ondersteund wordt. En we laten graag Mitel CX zien, het contactcenter in de cloud met AI die gesprekken samenvat, slim doorverbindt en medewerkers helpt.</p>
     <p><b>Wie beslist.</b> Wie gaat er bij jullie over telefonie en het klantcontactcenter? Mag ik die persoon even spreken, of hoe bereik ik hem of haar het best?</p>
     <p><b>Doel.</b> Een afspraak van een half uur met Tarek, online of op locatie. Gelukt? Klik op <i>Zet om naar lead</i>.</p>
-    <p style="margin:0;color:#666"><b>Contract loopt nog?</b> Juist dan is de APK handig: u weet waar u staat als het afloopt. <b>Stuur maar informatie?</b> Doe ik graag. Zullen we meteen twintig minuten inplannen om het door te lopen?</p>
+    <p style="color:#666"><b>Contract loopt nog?</b> Juist dan is de APK handig: u weet waar u staat als het afloopt. <b>Stuur maar informatie?</b> Doe ik graag. Zullen we meteen twintig minuten inplannen om het door te lopen?</p>
+    <p style="margin:0"><b>Na het gesprek.</b> Mail deze pagina, met daarin de video, wat er meegaat en de gratis CX-check:<br>
+      <a href="${BL_LINK}" target="_blank" rel="noopener">${BL_LINK}</a>
+      <button type="button" class="btn btn-sm" style="margin-left:6px" onclick="navigator.clipboard.writeText('${BL_LINK}').then(()=>{this.textContent='Gekopieerd'})">Kopieer link</button></p>
   </div>`;
 }
 
