@@ -3,10 +3,13 @@ import { env } from '../config/env';
 import { logger } from '../utils/logger';
 import { Bedrijf, Post, Lead, directus } from '../config/directus';
 import { createItem } from '@directus/sdk';
+import { belslots } from './belslots';
 import { isNieuwsbrief, leadBevestiging, nieuwsbriefBevestiging, veilig } from './lead-bevestiging';
 
 const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null;
 const FROM_EMAIL = env.RESEND_FROM_EMAIL || 'Luke Breuer <luke@ipvoicegroup.com>';
+// Mail aan aanvragers: zelfde adres, maar uit naam van het bedrijf.
+const KLANT_FROM = `IP Voice Group <${FROM_EMAIL.match(/<([^>]+)>/)?.[1] || FROM_EMAIL}>`;
 
 async function logLeadActivity(leadId: number, type: string, description: string, status: string = 'completed', scheduledAt?: string) {
   try {
@@ -28,21 +31,28 @@ function getRecipient(bedrijf?: Bedrijf): string[] {
   return [email];
 }
 
-// Tarek is Sales en krijgt standaard ALLE leads (Luke's keuze: overstelp Tarek).
-// Alleen de pure Voice AI-productpagina's gaan naar Luke (hij is daar de specialist),
-// tenzij een expliciete ?adv=luke|tarek in de bron_url dit overschrijft.
+interface Adviseur {
+  naam: string;
+  email: string;
+}
+const TAREK: Adviseur = { naam: 'Tarek', email: 'tarek@ipvoicegroup.nl' };
+const LUKE: Adviseur = { naam: 'Luke', email: 'luke@ipvoicegroup.nl' };
+
+// Tarek is Sales: hij belt alle leads en de beltaak staat op zijn naam.
+// Bij de Voice AI-productpagina's krijgt Luke de mails ook (keuze Luke, 22-12-2026).
+// Een expliciete ?adv=luke|tarek in de bron_url gaat voor.
 const LUKE_BRONNEN = ['voice-ai', 'digitale-agent', 'digitale-receptionist'];
 
-function getAdviseurEmail(lead: Lead): string {
+function getAdviseurs(lead: Lead): { beller: Adviseur; mailNaar: Adviseur[] } {
   let adv = '';
   try {
     adv = (new URL(lead.bron_url || 'https://x.com').searchParams.get('adv') || '').toLowerCase();
   } catch {}
-  if (adv === 'luke') return 'luke@ipvoicegroup.nl';
-  if (adv === 'tarek') return 'tarek@ipvoicegroup.nl';
+  if (adv === 'luke') return { beller: LUKE, mailNaar: [LUKE] };
+  if (adv === 'tarek') return { beller: TAREK, mailNaar: [TAREK] };
   const bron = (lead.bron || '').toLowerCase();
-  if (LUKE_BRONNEN.some((k) => bron.includes(k))) return 'luke@ipvoicegroup.nl';
-  return 'tarek@ipvoicegroup.nl';
+  if (LUKE_BRONNEN.some((k) => bron.includes(k))) return { beller: TAREK, mailNaar: [TAREK, LUKE] };
+  return { beller: TAREK, mailNaar: [TAREK] };
 }
 
 // ============================================
@@ -90,7 +100,7 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
   // Nieuwsbrief is geen verkooplead: alleen een bevestiging, geen melding, beltaak of belafspraken.
   if (isNieuwsbrief(lead)) {
     if (!lead.email) return;
-    const { error } = await resend.emails.send({ from: FROM_EMAIL, to: [lead.email], ...nieuwsbriefBevestiging() });
+    const { error } = await resend.emails.send({ from: KLANT_FROM, to: [lead.email], replyTo: getRecipient(bedrijf)[0], ...nieuwsbriefBevestiging() });
     if (error) {
       logger.warn(`Failed to send newsletter confirmation for lead ${lead.id}:`, error);
       return;
@@ -103,10 +113,14 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
   const to = getRecipient(bedrijf);
   if (to.length === 0) return;
 
-  // Kopie naar de juiste adviseur (Luke of Tarek), Sales@ blijft altijd via getRecipient.
-  const adviseur = getAdviseurEmail(lead);
-  if (adviseur && !to.map((e) => e.toLowerCase()).includes(adviseur.toLowerCase())) {
-    to.push(adviseur);
+  // Antwoorden van de klant horen bij Sales, niet bij een persoon.
+  const antwoordAdres = to[0];
+  const [slot1, slot2] = belslots();
+
+  // Sales@ blijft altijd via getRecipient, de adviseur(s) komen erbij.
+  const { beller, mailNaar } = getAdviseurs(lead);
+  for (const { email } of mailNaar) {
+    if (!to.some((e) => e.toLowerCase() === email.toLowerCase())) to.push(email);
   }
   logger.info(`Lead ${lead.id} notificatie naar: ${to.join(', ')} (bron: ${lead.bron})`);
 
@@ -178,17 +192,17 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
   logger.info(`Lead notification sent for ${lead.naam} (${lead.lead_temperature})`);
   await logLeadActivity(lead.id, 'lead_received', `Nieuwe ${lead.lead_temperature} lead binnengekomen via ${lead.bron}`);
 
-  // Create a task to call within 48 hours
+  // Beltaak: uiterlijk op de dag van de tweede poging
   try {
-    const deadline = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const deadline = slot2.start.toISOString().split('T')[0];
     await directus.request(createItem('Tasks', {
       title: `📞 Bel ${lead.naam} — ${lead.lead_temperature} lead`,
-      description: `Email: ${lead.email}\nTelefoon: ${lead.telefoon || 'niet opgegeven'}\nBedrijf: ${lead.bedrijf_naam || '-'}\n${lead.notities ? `Aanvraag: ${lead.notities}\n` : ''}Bron: ${lead.bron_url || lead.bron}\n\nBelofte: binnen 48 uur bellen.`,
+      description: `Email: ${lead.email}\nTelefoon: ${lead.telefoon || 'niet opgegeven'}\nBedrijf: ${lead.bedrijf_naam || '-'}\n${lead.notities ? `Aanvraag: ${lead.notities}\n` : ''}Bron: ${lead.bron_url || lead.bron}\n\nBelofte: binnen 24 uur bellen (werkdagen). Lukt bellen niet, stuur dan een mail.`,
       bedrijf: lead.bedrijf,
       status: 'open',
       priority: lead.lead_temperature === 'hot' ? 'urgent' : 'high',
       category: 'campaign',
-      assigned_to: 'Luke',
+      assigned_to: beller.naam,
       due_date: deadline,
     }));
     logger.info(`Task created: call ${lead.naam} by ${deadline}`);
@@ -201,16 +215,6 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
     const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const leadInfo = `Lead: ${lead.naam}\\nEmail: ${lead.email}\\nTelefoon: ${lead.telefoon || '-'}\\nBedrijf: ${lead.bedrijf_naam || '-'}`;
 
-    // Slot 1: morgen 10:00
-    const slot1Start = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    slot1Start.setHours(10, 0, 0, 0);
-    const slot1End = new Date(slot1Start.getTime() + 15 * 60 * 1000);
-
-    // Slot 2: overmorgen 14:00 (backup)
-    const slot2Start = new Date(Date.now() + 48 * 60 * 60 * 1000);
-    slot2Start.setHours(14, 0, 0, 0);
-    const slot2End = new Date(slot2Start.getTime() + 15 * 60 * 1000);
-
     const makeIcs = (start: Date, end: Date, slot: number) => [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
@@ -219,10 +223,10 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
       `DTSTART:${fmt(start)}`,
       `DTEND:${fmt(end)}`,
       `SUMMARY:📞 Bel ${lead.naam} — ${lead.lead_temperature} lead`,
-      `DESCRIPTION:${leadInfo}\\n\\nPoging ${slot} van 2. Belofte: binnen 48 uur bellen.`,
+      `DESCRIPTION:${leadInfo}\\n\\nPoging ${slot} van 2. Belofte: binnen 24 uur bellen (werkdagen). Lukt bellen niet, stuur dan een mail.`,
       `LOCATION:Telefoon`,
       'STATUS:CONFIRMED',
-      `ORGANIZER;CN=Luke Breuer:mailto:luke@ipvoicegroup.com`,
+      `ORGANIZER;CN=${beller.naam}:mailto:${beller.email}`,
       `UID:lead-${lead.id}-slot${slot}-${Date.now()}@ipvoicegroup.com`,
       'BEGIN:VALARM',
       'TRIGGER:-PT15M',
@@ -239,10 +243,10 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
       from: FROM_EMAIL,
       to,
       subject: `📅 Bel ${lead.naam} — 2 afspraken ingepland`,
-      html: `<p>Hi Luke,</p><p>Twee belafspraken voor <strong>${lead.naam}</strong>:</p><ul><li>📞 <strong>Morgen 10:00</strong> (eerste poging)</li><li>📞 <strong>Overmorgen 14:00</strong> (backup)</li></ul><p>${lead.telefoon ? `Direct bellen: <a href="tel:${lead.telefoon}">${lead.telefoon}</a>` : `Email: ${lead.email}`}</p><p>Open de bijlagen om ze in je agenda te zetten.</p>`,
+      html: `<p>Hi ${beller.naam},</p><p>Twee belafspraken voor <strong>${veilig(lead.naam)}</strong>:</p><ul><li>📞 <strong>${slot1.label}</strong> (eerste poging)</li><li>📞 <strong>${slot2.label}</strong> (backup)</li></ul><p>${lead.telefoon ? `Direct bellen: <a href="tel:${lead.telefoon}">${lead.telefoon}</a>` : `Email: ${lead.email}`}</p><p>Open de bijlagen om ze in je agenda te zetten.</p>`,
       attachments: [
-        { filename: `bel-${slug}-poging1.ics`, content: Buffer.from(makeIcs(slot1Start, slot1End, 1)).toString('base64'), contentType: 'text/calendar' },
-        { filename: `bel-${slug}-poging2.ics`, content: Buffer.from(makeIcs(slot2Start, slot2End, 2)).toString('base64'), contentType: 'text/calendar' },
+        { filename: `bel-${slug}-poging1.ics`, content: Buffer.from(makeIcs(slot1.start, slot1.end, 1)).toString('base64'), contentType: 'text/calendar' },
+        { filename: `bel-${slug}-poging2.ics`, content: Buffer.from(makeIcs(slot2.start, slot2.end, 2)).toString('base64'), contentType: 'text/calendar' },
       ],
     });
     logger.info(`Calendar invites (2 slots) sent for lead ${lead.naam}`);
@@ -261,8 +265,9 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
   if (lead.email) {
     try {
       await resend.emails.send({
-        from: FROM_EMAIL,
+        from: KLANT_FROM,
         to: [lead.email],
+        replyTo: antwoordAdres,
         ...leadBevestiging(lead),
       });
       logger.info(`Lead confirmation email sent to ${lead.email}`);
