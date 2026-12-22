@@ -3,6 +3,7 @@ import { env } from '../config/env';
 import { logger } from '../utils/logger';
 import { Bedrijf, Post, Lead, directus } from '../config/directus';
 import { createItem } from '@directus/sdk';
+import { isNieuwsbrief, leadBevestiging, nieuwsbriefBevestiging } from './lead-bevestiging';
 
 const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null;
 const FROM_EMAIL = env.RESEND_FROM_EMAIL || 'Luke Breuer <luke@ipvoicegroup.com>';
@@ -85,6 +86,19 @@ export async function sendPostReadyForReview(post: Post, bedrijf: Bedrijf): Prom
 
 export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Promise<void> {
   if (!resend) return;
+
+  // Nieuwsbrief is geen verkooplead: alleen een bevestiging, geen melding, beltaak of belafspraken.
+  if (isNieuwsbrief(lead)) {
+    if (!lead.email) return;
+    const { error } = await resend.emails.send({ from: FROM_EMAIL, to: [lead.email], ...nieuwsbriefBevestiging() });
+    if (error) {
+      logger.warn(`Failed to send newsletter confirmation for lead ${lead.id}:`, error);
+      return;
+    }
+    logger.info(`Newsletter confirmation sent for lead ${lead.id}`);
+    await logLeadActivity(lead.id, 'confirmation_sent', `Nieuwsbriefbevestiging verstuurd naar ${lead.email}`);
+    return;
+  }
 
   const to = getRecipient(bedrijf);
   if (to.length === 0) return;
@@ -248,45 +262,10 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
       await resend.emails.send({
         from: FROM_EMAIL,
         to: [lead.email],
-        subject: `Bedankt voor je aanvraag — IP Voice Group`,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;">
-            <div style="background: linear-gradient(135deg, #003366, #004a80); padding: 32px; border-radius: 12px 12px 0 0; text-align: center;">
-              <h1 style="color: #fff; margin: 0; font-size: 22px;">Bedankt voor je interesse!</h1>
-            </div>
-            <div style="padding: 32px; background: #fff; border: 1px solid #eee; border-top: none; border-radius: 0 0 12px 12px;">
-              <p>Hoi ${lead.naam.split(' ')[0]},</p>
-              <p>Leuk dat je de AI-Readiness Check hebt ingevuld! Ik heb je gegevens ontvangen en ga er persoonlijk mee aan de slag.</p>
-              <p><strong>Wat gebeurt er nu?</strong></p>
-              <p>Hier is alvast je <strong>AI-Readiness Check</strong>:</p>
-              <p style="text-align: center; margin: 20px 0;">
-                <a href="https://ipvoicegroup.com/wp-content/uploads/2026/04/AI-Readiness-Check-2026.pdf" style="background: #003366; color: #fff; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: 700; display: inline-block;">
-                  📋 Download de AI-Readiness Check (PDF)
-                </a>
-              </p>
-              <p>📞 Ik bel je binnen 48 uur om de resultaten persoonlijk door te nemen — kort, eerlijk en zonder verkooppraatjes.</p>
-              <p>In dat gesprek laat ik je in 10 minuten zien:</p>
-              <ul style="color: #555; line-height: 1.8;">
-                <li>Waar jouw communicatie nu staat</li>
-                <li>Wat AI concreet voor jouw situatie kan betekenen</li>
-                <li>Of Intermedia Elevate een goede match is (en als het dat niet is, zeg ik dat ook)</li>
-              </ul>
-              <p>Kan je niet wachten? Bel me gerust:</p>
-              <p style="text-align: center; margin: 24px 0;">
-                <a href="tel:0880405858" style="background: #16b3f0; color: #fff; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: 700; display: inline-block;">
-                  📞 088 040 58 58
-                </a>
-              </p>
-              <p>Groet,</p>
-              <p><strong>Luke Breuer</strong><br>
-              IP Voice Group<br>
-              <span style="color: #888;">ISO 27001 gecertificeerd | Intermedia Elevate Partner</span></p>
-            </div>
-          </div>
-        `,
+        ...leadBevestiging(lead),
       });
       logger.info(`Lead confirmation email sent to ${lead.email}`);
-      await logLeadActivity(lead.id, 'confirmation_sent', `Bevestigingsmail + PDF verstuurd naar ${lead.email}`);
+      await logLeadActivity(lead.id, 'confirmation_sent', `Bevestigingsmail verstuurd naar ${lead.email}`);
     } catch (error) {
       logger.warn(`Failed to send lead confirmation to ${lead.email}:`, error);
     }
