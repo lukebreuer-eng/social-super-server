@@ -147,6 +147,7 @@ export async function captureLead(data: {
   utm_source?: string;
   utm_medium?: string;
   utm_campaign?: string;
+  notities?: string;
 }): Promise<Lead> {
   const lead = await db.createLead({
     status: 'new',
@@ -163,7 +164,7 @@ export async function captureLead(data: {
     utm_campaign: data.utm_campaign || '',
     lead_score: 0,
     lead_temperature: 'cold',
-    notities: '',
+    notities: data.notities || '',
   });
 
   logger.info(`New lead captured: ${data.naam} (${data.email}) via ${data.bron}`);

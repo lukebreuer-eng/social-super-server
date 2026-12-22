@@ -43,6 +43,8 @@ const leadSchema = z.object({
   utm_source: z.string().max(100).optional(),
   utm_medium: z.string().max(100).optional(),
   utm_campaign: z.string().max(200).optional(),
+  // Onderwerp, platform e.d. uit het formulier. Te lang of ongeldig mag nooit een lead kosten.
+  notities: z.string().transform((t) => t.trim().slice(0, 2000)).optional().catch(undefined),
 });
 
 // ============================================

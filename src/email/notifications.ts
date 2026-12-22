@@ -3,7 +3,7 @@ import { env } from '../config/env';
 import { logger } from '../utils/logger';
 import { Bedrijf, Post, Lead, directus } from '../config/directus';
 import { createItem } from '@directus/sdk';
-import { isNieuwsbrief, leadBevestiging, nieuwsbriefBevestiging } from './lead-bevestiging';
+import { isNieuwsbrief, leadBevestiging, nieuwsbriefBevestiging, veilig } from './lead-bevestiging';
 
 const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null;
 const FROM_EMAIL = env.RESEND_FROM_EMAIL || 'Luke Breuer <luke@ipvoicegroup.com>';
@@ -162,6 +162,7 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
           <tr><td style="padding: 8px; border-bottom: 1px solid #eee;"><strong>Telefoon:</strong></td><td style="padding: 8px; border-bottom: 1px solid #eee;">${lead.telefoon ? `<a href="tel:${lead.telefoon}" style="color:#16b3f0">${lead.telefoon}</a>` : '-'}</td></tr>
           <tr><td style="padding: 8px; border-bottom: 1px solid #eee;"><strong>Bedrijf:</strong></td><td style="padding: 8px; border-bottom: 1px solid #eee;">${lead.bedrijf_naam || '-'}</td></tr>
           <tr><td style="padding: 8px; border-bottom: 1px solid #eee;"><strong>Bron:</strong></td><td style="padding: 8px; border-bottom: 1px solid #eee;">${lead.bron}</td></tr>
+          ${lead.notities ? `<tr><td style="padding: 8px; border-bottom: 1px solid #eee;"><strong>Aanvraag:</strong></td><td style="padding: 8px; border-bottom: 1px solid #eee;">${veilig(lead.notities)}</td></tr>` : ''}
           ${checkAnswers}
         </table>
         <p style="margin-top: 16px;">
@@ -182,7 +183,7 @@ export async function sendNewLeadNotification(lead: Lead, bedrijf: Bedrijf): Pro
     const deadline = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString().split('T')[0];
     await directus.request(createItem('Tasks', {
       title: `📞 Bel ${lead.naam} — ${lead.lead_temperature} lead`,
-      description: `Email: ${lead.email}\nTelefoon: ${lead.telefoon || 'niet opgegeven'}\nBedrijf: ${lead.bedrijf_naam || '-'}\nBron: ${lead.bron_url || lead.bron}\n\nBelofte: binnen 48 uur bellen.`,
+      description: `Email: ${lead.email}\nTelefoon: ${lead.telefoon || 'niet opgegeven'}\nBedrijf: ${lead.bedrijf_naam || '-'}\n${lead.notities ? `Aanvraag: ${lead.notities}\n` : ''}Bron: ${lead.bron_url || lead.bron}\n\nBelofte: binnen 48 uur bellen.`,
       bedrijf: lead.bedrijf,
       status: 'open',
       priority: lead.lead_temperature === 'hot' ? 'urgent' : 'high',

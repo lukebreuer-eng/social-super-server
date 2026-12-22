@@ -16,9 +16,12 @@ function isReadinessCheck(lead: Lead): boolean {
   return (lead.bron_url || '').includes('intermedia-elevate');
 }
 
+export function veilig(tekst: string): string {
+  return tekst.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 function voornaam(naam: string): string {
-  const eerste = (naam || '').trim().split(/\s+/)[0] || '';
-  return eerste.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return veilig((naam || '').trim().split(/\s+/)[0] || '');
 }
 
 function kader(titel: string, inhoud: string): string {
